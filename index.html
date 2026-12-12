@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 비서실</title>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script src="config.js"></script>
+<style>
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:#f6f6f8;color:#111}
+.wrap{max-width:760px;margin:0 auto;padding:16px}
+.tabs{display:flex;gap:8px;margin:12px 0}.tabs button,.pill{padding:8px 14px;border:1px solid #ccc;border-radius:999px;background:#fff;cursor:pointer}
+.tabs button.on,.pill.on{background:#111;color:#fff}
+#feed{display:flex;flex-direction:column;gap:10px;min-height:300px}
+.bubble{max-width:82%;padding:10px 14px;border-radius:16px;white-space:pre-wrap;word-break:break-word}
+.me{align-self:flex-end;background:#FEE500}.pickle{align-self:flex-start;background:#c8f4e2}
+.muse{align-self:flex-start;background:#e3dcff}.badge{align-self:center;font-size:12px;color:#555;background:#eee;padding:4px 10px;border-radius:999px}
+.name{font-size:12px;color:#555;margin-bottom:2px}
+textarea{width:100%;min-height:70px;padding:10px;border-radius:12px;border:1px solid #ccc}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.send{background:#111;color:#fff;border:0;padding:10px 18px;border-radius:999px;cursor:pointer}
+#login{padding:40px 0;text-align:center}
+@media(max-width:430px){.wrap{padding:10px}.bubble{max-width:92%}}
+</style></head><body><div class="wrap">
+<h1>AI 비서실</h1>
+<div id="login"><p>Google 계정으로 로그인하세요.</p><div id="gbtn"></div></div>
+<div id="app" hidden>
+  <div class="tabs">
+    <button id="tab-office" class="on">비서실 지시</button>
+    <button id="tab-room">에이전트 채팅방</button>
+    <button id="logout">로그아웃</button>
+  </div>
+  <div id="feed"></div>
+  <div class="row">
+    <button class="pill" id="mode-once">💬 1회 질문</button>
+    <button class="pill" id="mode-meeting">🤝 자동 회의</button>
+    <span id="turns">
+      <button class="pill turn" data-turns="4">4턴</button>
+      <button class="pill turn" data-turns="6">6턴</button>
+      <button class="pill turn" data-turns="8">8턴</button>
+    </span>
+  </div>
+  <p id="status">다음 답변을 기다려요</p>
+  <textarea id="input" placeholder="지시를 입력하세요"></textarea>
+  <div class="row"><button class="send" id="send">보내기</button></div>
+</div></div>
+<script>
+const cfg=window.AI_OFFICE_CONFIG;
+let token=sessionStorage.getItem("ai_office_token")||"";
+let mode=sessionStorage.getItem("ai_office_mode")||"once";
+let turns=parseInt(sessionStorage.getItem("ai_office_turns")||"4",10);
+let tab="office";
+const $=id=>document.getElementById(id);
+async function api(path,opts={}){
+  const r=await fetch(cfg.RELAY_URL+path,{...opts,headers:{"Content-Type":"application/json",Authorization:"Bearer "+token,...(opts.headers||{})}});
+  if(r.status===401){logout();throw new Error("401");}
+  return r.json();
+}
+function logout(){token="";sessionStorage.removeItem("ai_office_token");$("app").hidden=true;$("login").hidden=false;}
+function showApp(){$("login").hidden=true;$("app").hidden=false;syncMode();poll();}
+function syncMode(){
+  $("mode-once").classList.toggle("on",mode==="once");
+  $("mode-meeting").classList.toggle("on",mode==="meeting");
+  document.querySelectorAll(".turn").forEach(b=>b.classList.toggle("on",+b.dataset.turns===turns));
+  $("input").placeholder=mode==="meeting"?`자동 회의 주제를 입력하세요 (${turns}턴)`:"지시를 입력하세요";
+}
+$("mode-once").onclick=()=>{mode="once";sessionStorage.setItem("ai_office_mode",mode);syncMode();};
+$("mode-meeting").onclick=()=>{mode="meeting";sessionStorage.setItem("ai_office_mode",mode);syncMode();};
+document.querySelectorAll(".turn").forEach(b=>b.onclick=()=>{turns=+b.dataset.turns;sessionStorage.setItem("ai_office_turns",turns);syncMode();});
+$("tab-office").onclick=()=>{tab="office";$("tab-office").classList.add("on");$("tab-room").classList.remove("on");poll();};
+$("tab-room").onclick=()=>{tab="room";$("tab-room").classList.add("on");$("tab-office").classList.remove("on");poll();};
+$("logout").onclick=logout;
+$("send").onclick=async()=>{
+  const message=$("input").value.trim();if(!message)return;
+  await api("/api/muse-chat/send",{method:"POST",body:JSON.stringify({
+    message,source:"web",meeting_turns:mode==="meeting"?turns:1,topic:message})});
+  $("input").value="";poll();
+};
+function bubble(cls,name,text){
+  const d=document.createElement("div");d.className="bubble "+cls;
+  d.innerHTML=`<div class="name"></div><div></div>`;
+  d.children[0].textContent=name;d.children[1].textContent=text;return d;
+}
+async function poll(){
+  if(!token)return;
+  try{
+    const {items}=await api("/api/agent-chat/feed");
+    const feed=$("feed");feed.innerHTML="";
+    for(const it of items){
+      if(it.meeting_id&&it.turn_index>1){
+        const b=document.createElement("div");b.className="badge";
+        b.textContent=`🤝 회의 ${it.turn_index}/${it.meeting_turns} · ${it.source==="pickle"?"피클AI":"메타 뮤즈"}에게 전달 중`;
+        feed.appendChild(b);
+      }else{
+        feed.appendChild(bubble("me","나",it.message.replace(/^\[자동 회의 \d+\/\d+\][^\n]*\n?/,"")));
+      }
+      if(it.reply){
+        const isPickle=it.source==="pickle";
+        feed.appendChild(bubble(isPickle?"pickle":"muse",isPickle?"피클AI":"메타 뮤즈",it.reply));
+        if(!it.acked)api("/api/muse-chat/ack",{method:"POST",body:JSON.stringify({id:it.id})});
+      }
+    }
+    $("status").textContent=items.some(i=>i.status==="pending")?"다음 답변을 기다려요":"대기 중";
+  }catch(e){}
+}
+setInterval(()=>{if(tab==="office")poll();},25000);
+setInterval(()=>{if(tab==="room")poll();},28000);
+window.onload=()=>{
+  if(token){showApp();return;}
+  google.accounts.id.initialize({client_id:cfg.GOOGLE_CLIENT_ID,callback:async res=>{
+    const r=await fetch(cfg.RELAY_URL+"/api/auth/google",{method:"POST",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify({credential:res.credential})});
+    if(!r.ok){alert("로그인 실패");return;}
+    token=(await r.json()).token;sessionStorage.setItem("ai_office_token",token);showApp();
+  }});
+  google.accounts.id.renderButton($("gbtn"),{theme:"outline",size:"large"});
+};
+</script></body></html>
